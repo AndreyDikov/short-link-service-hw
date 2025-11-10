@@ -1,0 +1,390 @@
+openapi: 3.1.0
+info:
+  title: Short Links API
+  version: 1.0.0
+  description: >
+    API для создания, использования, просмотра и удаления коротких ссылок.
+servers:
+  - url: http://localhost:8080
+    description: Локальный сервер разработки
+
+paths:
+  /sls-api/create-short-link:
+    post:
+      tags:
+        - ShortLinks
+      summary: Создать или обновить короткую ссылку
+      description: >
+        Создаёт новую короткую ссылку для пользователя или обновляет существующую
+        (по паре userUuid + originalLink). Возвращает полный короткий URL.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateShortLinkRequestDto'
+            examples:
+              simple:
+                summary: Пример создания ссылки
+                value:
+                  originalLink: "https://example.com/some/long/path"
+                  userUuid: "3f9e9b51-ff91-4c0b-8b13-9d6f840a1d5b"
+                  clicksCounter: 5
+                  dateOfDeath: "2025-12-31T23:59:59Z"
+      responses:
+        '201':
+          description: Короткая ссылка успешно создана/обновлена
+          content:
+            text/plain:
+              schema:
+                type: string
+                format: uri
+              examples:
+                created:
+                  summary: Короткий URL
+                  value: "http://localhost:8080/sls-api/123"
+        '400':
+          description: Ошибка валидации или неверный формат тела запроса
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ValidationErrorResponseDto'
+                  - $ref: '#/components/schemas/ErrorResponseDto'
+              examples:
+                validationError:
+                  summary: Ошибка валидации входных данных
+                  value:
+                    message: "Ошибка валидации входных данных"
+                    errors:
+                      - field: "originalLink"
+                        message: "Оригинальная ссылка не может быть пустой"
+                      - field: "originalLink"
+                        message: "Оригинальная ссылка должна быть валидным URL (начинаться с http:// или https://)"
+                      - field: "userUuid"
+                        message: "Идентификатор пользователя не может быть пустым"
+                      - field: "clicksCounter"
+                        message: "Число доступных переходов должно быть положительным"
+                      - field: "dateOfDeath"
+                        message: "Дата истечения ссылки должна быть в будущем моменте времени"
+                invalidBody:
+                  summary: Неверный формат тела запроса
+                  value:
+                    message: "Тело запроса имеет неверный формат"
+
+  /sls-api/{linkId}:
+    get:
+      tags:
+        - ShortLinks
+      summary: Переход по короткой ссылке
+      description: >
+        Возвращает редирект (HTTP 302) на оригинальный URL по идентификатору короткой ссылки.
+        При ошибках (не найдена, истёк срок действия, исчерпан лимит кликов) возвращает 404 с причиной.
+      parameters:
+        - name: linkId
+          in: path
+          required: true
+          description: Идентификатор короткой ссылки (положительное целое число)
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        '302':
+          description: Редирект на оригинальный URL
+          headers:
+            Location:
+              description: Оригинальный URL, на который нужно перейти
+              schema:
+                type: string
+                format: uri
+          content:
+            text/plain:
+              schema:
+                type: string
+                format: uri
+              examples:
+                redirect:
+                  summary: Оригинальный URL
+                  value: "https://example.com/some/long/path"
+        '400':
+          description: Ошибка валидации параметра пути
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponseDto'
+              examples:
+                badId:
+                  summary: Неверный идентификатор ссылки
+                  value:
+                    message: "Ошибка валидации входных данных"
+                    errors:
+                      - field: "followLink.linkId"
+                        message: "Идентификатор ссылки должен быть положительным"
+        '404':
+          description: Короткая ссылка не найдена или более недоступна
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseDto'
+              examples:
+                notFound:
+                  summary: Ссылка не найдена
+                  value:
+                    message: "Короткая ссылка с id=123 не найдена"
+                expired:
+                  summary: Истёк срок действия
+                  value:
+                    message: "Срок действия короткой ссылки с id=123 истёк"
+                clicksLimit:
+                  summary: Исчерпан лимит переходов
+                  value:
+                    message: "Лимит переходов по короткой ссылке с id=123 исчерпан"
+
+  /sls-api/all-links-by-user:
+    get:
+      tags:
+        - ShortLinks
+      summary: Получить список коротких ссылок пользователя
+      description: >
+        Возвращает все короткие ссылки пользователя с текстовым статусом доступности.
+        В процессе вызова непригодные ссылки (истёк срок действия или исчерпан лимит кликов) удаляются из БД.
+      parameters:
+        - name: user-uuid
+          in: query
+          required: true
+          description: UUID пользователя
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Список коротких ссылок пользователя
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UserShortLinkResponseDto'
+              examples:
+                example:
+                  summary: Пример ответа
+                  value:
+                    - shortLink: "http://localhost:8080/sls-api/123"
+                      status: "Ссылка доступна"
+                    - shortLink: "http://localhost:8080/sls-api/124"
+                      status: "Ссылка недоступна, причина: истёк срок действия"
+                    - shortLink: "http://localhost:8080/sls-api/125"
+                      status: "Ссылка недоступна, причина: исчерпан лимит переходов"
+        '400':
+          description: Ошибка валидации параметров запроса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponseDto'
+              examples:
+                missingUserUuid:
+                  summary: Не передан user-uuid
+                  value:
+                    message: "Ошибка валидации входных данных"
+                    errors:
+                      - field: "getAllLinksByUser.userUuid"
+                        message: "Идентификатор пользователя не может быть пустым"
+
+  /sls-api/delete-short-link:
+    delete:
+      tags:
+        - ShortLinks
+      summary: Удалить короткую ссылку
+      description: >
+        Удаляет короткую ссылку по короткому URL и UUID пользователя. Если ссылка не найдена
+        или не принадлежит пользователю, возвращается 404 с текстом причины.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteShortLinkRequestDto'
+            examples:
+              example:
+                summary: Пример запроса на удаление
+                value:
+                  shortLink: "http://localhost:8080/sls-api/123"
+                  userUuid: "3f9e9b51-ff91-4c0b-8b13-9d6f840a1d5b"
+      responses:
+        '204':
+          description: Ссылка успешно удалена, тело отсутствует
+        '400':
+          description: Ошибка валидации или неверный формат тела запроса
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ValidationErrorResponseDto'
+                  - $ref: '#/components/schemas/ErrorResponseDto'
+              examples:
+                validationError:
+                  summary: Ошибка валидации входных данных
+                  value:
+                    message: "Ошибка валидации входных данных"
+                    errors:
+                      - field: "shortLink"
+                        message: "Короткая ссылка не может быть пустой"
+                      - field: "shortLink"
+                        message: "Короткая ссылка должна быть валидным URL (начинаться с http:// или https://)"
+                      - field: "userUuid"
+                        message: "Идентификатор пользователя не может быть пустым"
+                invalidBody:
+                  summary: Неверный формат тела запроса
+                  value:
+                    message: "Тело запроса имеет неверный формат"
+        '404':
+          description: Ссылка не найдена или пользователь не имеет прав на её удаление
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseDto'
+              examples:
+                notFound:
+                  summary: Ссылка не найдена
+                  value:
+                    message: "Короткая ссылка с id=123 не найдена"
+                accessDenied:
+                  summary: Пользователь не имеет прав на удаление
+                  value:
+                    message: "Пользователь с id=3f9e9b51-ff91-4c0b-8b13-9d6f840a1d5b не найден или не имеет прав на удаление короткой ссылки с id=123"
+
+components:
+  schemas:
+    CreateShortLinkRequestDto:
+      type: object
+      description: Запрос на создание/обновление короткой ссылки
+      properties:
+        originalLink:
+          type: string
+          format: uri
+          description: >
+            Оригинальная длинная ссылка.
+
+            Сообщения валидации:
+            - "Оригинальная ссылка не может быть пустой"
+            - "Оригинальная ссылка должна быть валидным URL (начинаться с http:// или https://)"
+          example: "https://example.com/some/long/path"
+        userUuid:
+          type: string
+          format: uuid
+          description: >
+            UUID пользователя.
+
+            Сообщение валидации:
+            - "Идентификатор пользователя не может быть пустым"
+          example: "3f9e9b51-ff91-4c0b-8b13-9d6f840a1d5b"
+        clicksCounter:
+          type: integer
+          format: int64
+          description: >
+            Лимит количества переходов по короткой ссылке.
+            Если не указан, будет подставлено значение по умолчанию из конфигурации.
+
+            Сообщение валидации:
+            - "Число доступных переходов должно быть положительным"
+          minimum: 1
+          example: 5
+        dateOfDeath:
+          type: string
+          format: date-time
+          description: >
+            Время, когда ссылка станет недоступной.
+            Если не указано, будет рассчитано на основании значения по умолчанию (количество дней) из конфигурации.
+
+            Сообщение валидации:
+            - "Дата истечения ссылки должна быть в будущем моменте времени"
+          example: "2025-12-31T23:59:59Z"
+      required:
+        - originalLink
+        - userUuid
+
+    DeleteShortLinkRequestDto:
+      type: object
+      description: Запрос на удаление короткой ссылки
+      properties:
+        shortLink:
+          type: string
+          format: uri
+          description: >
+            Полный короткий URL, который нужно удалить.
+
+            Сообщения валидации:
+            - "Короткая ссылка не может быть пустой"
+            - "Короткая ссылка должна быть валидным URL (начинаться с http:// или https://)"
+          example: "http://localhost:8080/sls-api/123"
+        userUuid:
+          type: string
+          format: uuid
+          description: >
+            UUID пользователя, которому принадлежит ссылка.
+
+            Сообщение валидации:
+            - "Идентификатор пользователя не может быть пустым"
+          example: "3f9e9b51-ff91-4c0b-8b13-9d6f840a1d5b"
+      required:
+        - shortLink
+        - userUuid
+
+    UserShortLinkResponseDto:
+      type: object
+      description: Информация о короткой ссылке пользователя
+      properties:
+        shortLink:
+          type: string
+          format: uri
+          description: Короткий URL
+          example: "http://localhost:8080/sls-api/123"
+        status:
+          type: string
+          description: Текстовый статус доступности ссылки
+          example: "Ссылка недоступна, причина: истёк срок действия"
+
+    ErrorResponseDto:
+      type: object
+      description: Ответ с текстом ошибки (одно сообщение)
+      properties:
+        message:
+          type: string
+          description: Описание ошибки или причина недоступности ресурса
+          example: "Короткая ссылка с id=123 не найдена"
+      required:
+        - message
+
+    ValidationErrorResponseDto:
+      type: object
+      description: Ответ при ошибке валидации входных данных
+      properties:
+        message:
+          type: string
+          description: Общее сообщение об ошибке валидации
+          example: "Ошибка валидации входных данных"
+        errors:
+          type: array
+          description: Список ошибок по полям
+          items:
+            $ref: '#/components/schemas/ValidationError'
+      required:
+        - message
+        - errors
+
+    ValidationError:
+      type: object
+      description: Ошибка валидации конкретного поля
+      properties:
+        field:
+          type: string
+          description: Имя поля/параметра, в котором произошла ошибка
+          example: "originalLink"
+        message:
+          type: string
+          description: Текст ошибки (точно совпадает с сообщениями валидации в коде)
+          example: "Оригинальная ссылка не может быть пустой"
+      required:
+        - field
+        - message
